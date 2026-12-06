@@ -1,5 +1,6 @@
 const { getCollection } = require("../../config/database");
 const { siteDomain } = require("../../config/env");
+const { resolveClientOrigin } = require("../../config/allowedOrigins");
 const stripe = require("../../config/stripe");
 const { COLLECTIONS, DELIVERY_STATUS } = require("../../shared/constants");
 const HttpError = require("../../shared/HttpError");
@@ -7,6 +8,7 @@ const { toObjectIdOrNull } = require("../../shared/objectId");
 const { markParcelPaid } = require("../parcels/parcel.service");
 const { logTracking } = require("../trackings/tracking.service");
 const { DEFAULT_LIMIT } = require("../../shared/pagination");
+const { generateTrackingId } = require("../../shared/trackingId");
 
 async function paymentsCollection() {
   return getCollection(COLLECTIONS.PAYMENTS);
@@ -16,7 +18,38 @@ async function parcelsCollection() {
   return getCollection(COLLECTIONS.PARCELS);
 }
 
-async function createCheckoutSession(paymentInfo) {
+// Parcels created before tracking IDs existed have none, and checkout needs
+// one. Give such a parcel its tracking ID the first time it is paid for.
+async function assignMissingTrackingId(parcelId, senderEmail) {
+  const objectId = toObjectIdOrNull(parcelId);
+  if (!objectId) {
+    throw new HttpError(400, "Invalid parcel id");
+  }
+
+  const parcels = await parcelsCollection();
+  const parcel = await parcels.findOne({ _id: objectId, senderEmail });
+  if (!parcel) {
+    throw new HttpError(404, "Parcel not found");
+  }
+  if (parcel.trackingId) {
+    return parcel.trackingId;
+  }
+
+  const trackingId = generateTrackingId();
+  await parcels.updateOne(
+    { _id: objectId, trackingId: { $in: [null, ""] } },
+    { $set: { trackingId } },
+  );
+  const updated = await parcels.findOne({ _id: objectId });
+  if (updated.trackingId === trackingId) {
+    await logTracking(trackingId, DELIVERY_STATUS.CREATED);
+  }
+  return updated.trackingId;
+}
+
+async function createCheckoutSession(paymentInfo, requestOrigin) {
+  const clientOrigin = resolveClientOrigin(requestOrigin, siteDomain);
+
   const amount = Math.round(Number(paymentInfo?.cost) * 100);
 
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -26,10 +59,16 @@ async function createCheckoutSession(paymentInfo) {
   if (
     !paymentInfo.parcelName ||
     !paymentInfo.senderEmail ||
-    !paymentInfo.parcelId ||
-    !paymentInfo.trackingId
+    !paymentInfo.parcelId
   ) {
     throw new HttpError(400, "Missing required payment information");
+  }
+
+  if (!paymentInfo.trackingId) {
+    paymentInfo.trackingId = await assignMissingTrackingId(
+      paymentInfo.parcelId,
+      paymentInfo.senderEmail,
+    );
   }
 
   const session = await stripe.checkout.sessions.create({
@@ -52,8 +91,8 @@ async function createCheckoutSession(paymentInfo) {
       parcelName: paymentInfo.parcelName,
       trackingId: paymentInfo.trackingId,
     },
-    success_url: `${siteDomain}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}`,
-    cancel_url: `${siteDomain}/dashboard/payment-cancelled?session_id={CHECKOUT_SESSION_ID}`,
+    success_url: `${clientOrigin}/dashboard/payment-success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${clientOrigin}/dashboard/payment-cancelled?session_id={CHECKOUT_SESSION_ID}`,
   });
 
   return { url: session.url };

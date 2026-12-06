@@ -9,7 +9,7 @@ async function createSession(req, res) {
   if (req.body?.senderEmail !== req.decoded_email) {
     return res.status(403).send({ message: "You can only pay for your own Zap Shift parcel." });
   }
-  res.send(await createCheckoutSession(req.body));
+  res.send(await createCheckoutSession(req.body, req.get("origin")));
 }
 
 async function paymentSuccess(req, res) {

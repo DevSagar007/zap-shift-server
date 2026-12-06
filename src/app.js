@@ -7,19 +7,14 @@ const riderRoutes = require("./modules/riders/rider.routes");
 const trackingRoutes = require("./modules/trackings/tracking.routes");
 const authRoutes = require("./modules/auth/auth.routes");
 const { notFound, errorHandler } = require("./middleware/errorHandler");
+const { getAllowedOrigins } = require("./config/allowedOrigins");
 
 const app = express();
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      const allowedOrigins = [
-        process.env.SITE_DOMAIN,
-        process.env.CLIENT_ORIGIN,
-        "https://zap-shift-client-rho.vercel.app",
-        "http://localhost:5173",
-        "http://localhost:4173",
-      ].filter(Boolean).map((value) => value.replace(/\/+$/, ""));
+      const allowedOrigins = getAllowedOrigins();
 
       if (!origin || allowedOrigins.includes(origin)) {
         return callback(null, true);
